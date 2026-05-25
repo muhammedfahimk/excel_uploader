@@ -2,9 +2,13 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.schemas.upload import ExcelUploadResponse, UploadStatusResponse
-from app.services.upload_service import get_upload_by_id, list_uploads, upload_excel_file
-
+from app.schemas.upload import ExcelUploadResponse, UploadProcessingResponse, UploadStatusResponse
+from app.services.excel_service import (
+    get_upload_by_id,
+    list_uploads,
+    process_uploaded_excel,
+    upload_excel_file,
+)
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
 
@@ -14,7 +18,7 @@ def upload_excel(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> ExcelUploadResponse:
-    return upload_excel_file(db=db, file=file)
+    return upload_excel_file(db, file)
 
 
 @router.get("", response_model=list[ExcelUploadResponse])
@@ -34,3 +38,13 @@ def get_upload_status(upload_id: int, db: Session = Depends(get_db)) -> UploadSt
         status=upload.status.value,
         error_message=upload.error_message,
     )
+
+
+@router.post("/{upload_id}/process", response_model=UploadProcessingResponse)
+def process_upload(upload_id: int, db: Session = Depends(get_db)) -> UploadProcessingResponse:
+    upload = get_upload_by_id(db, upload_id)
+    if not upload:
+        raise HTTPException(status_code=404, detail="Upload not found")
+
+    result = process_uploaded_excel(db, upload)
+    return UploadProcessingResponse(**result)
