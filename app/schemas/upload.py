@@ -46,7 +46,26 @@ class UploadProcessingResponse(BaseModel):
     status: str
     total_rows: int
     valid_rows: int
+    inserted_rows: int
     skipped_rows: int
     failed_rows: int
     validated_rows: list[ValidatedTaskRow]
     row_errors: list[RowValidationError]
+
+
+class ProjectTaskResponse(BaseModel):
+    id: int
+    project_name: str
+    task_name: str
+    assigned_to: str
+    start_date: date
+    days_required: int
+    end_date: date
+    progress: float
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UploadDetailsResponse(BaseModel):
+    upload: ExcelUploadResponse
+    tasks: list[ProjectTaskResponse]

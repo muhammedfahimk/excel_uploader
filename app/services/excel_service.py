@@ -5,11 +5,11 @@ import shutil
 
 import pandas as pd
 from fastapi import HTTPException, UploadFile
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.logging_config import get_logger
-from app.models import ExcelUpload, UploadStatus
+from app.models import ExcelUpload, ProjectTask, UploadStatus
 
 logger = get_logger(__name__)
 
@@ -160,6 +160,29 @@ def _validate_row(row: pd.Series) -> tuple[dict | None, list[str], bool]:
     )
 
 
+def _build_duplicate_key(row_data: dict) -> tuple[str, str, str, date]:
+    return (
+        row_data["project_name"].lower(),
+        row_data["task_name"].lower(),
+        row_data["assigned_to"].lower(),
+        row_data["start_date"],
+    )
+
+
+def _row_exists_in_db(db: Session, row_data: dict) -> bool:
+    existing = (
+        db.query(ProjectTask)
+        .filter(
+            ProjectTask.project_name == row_data["project_name"],
+            ProjectTask.task_name == row_data["task_name"],
+            ProjectTask.assigned_to == row_data["assigned_to"],
+            ProjectTask.start_date == row_data["start_date"],
+        )
+        .first()
+    )
+    return existing is not None
+
+
 def save_uploaded_file(file: UploadFile) -> str:
     settings = get_settings()
 
@@ -215,6 +238,15 @@ def get_upload_by_id(db: Session, upload_id: int) -> ExcelUpload | None:
     return db.query(ExcelUpload).filter(ExcelUpload.id == upload_id).first()
 
 
+def get_upload_with_tasks(db: Session, upload_id: int) -> ExcelUpload | None:
+    return (
+        db.query(ExcelUpload)
+        .options(joinedload(ExcelUpload.tasks))
+        .filter(ExcelUpload.id == upload_id)
+        .first()
+    )
+
+
 def update_upload_status(
     db: Session,
     upload: ExcelUpload,
@@ -259,6 +291,7 @@ def process_uploaded_excel(db: Session, upload: ExcelUpload) -> dict:
                 "status": UploadStatus.FAILED.value,
                 "total_rows": 0,
                 "valid_rows": 0,
+                "inserted_rows": 0,
                 "skipped_rows": 0,
                 "failed_rows": 0,
                 "validated_rows": [],
@@ -268,6 +301,7 @@ def process_uploaded_excel(db: Session, upload: ExcelUpload) -> dict:
         validated_rows: list[dict] = []
         row_errors: list[dict] = []
         skipped_rows = 0
+        seen_keys: set[tuple[str, str, str, date]] = set()
 
         for excel_row_number, (_, row) in enumerate(dataframe.iterrows(), start=2):
             validated_row, errors, is_empty = _validate_row(row)
@@ -280,7 +314,36 @@ def process_uploaded_excel(db: Session, upload: ExcelUpload) -> dict:
                 row_errors.append({"row_number": excel_row_number, "errors": errors})
                 continue
 
+            duplicate_key = _build_duplicate_key(validated_row)
+
+            if duplicate_key in seen_keys:
+                skipped_rows += 1
+                continue
+
+            seen_keys.add(duplicate_key)
             validated_rows.append(validated_row)
+
+        inserted_rows = 0
+
+        for row_data in validated_rows:
+            if _row_exists_in_db(db, row_data):
+                skipped_rows += 1
+                continue
+
+            task = ProjectTask(
+                upload_id=upload.id,
+                project_name=row_data["project_name"],
+                task_name=row_data["task_name"],
+                assigned_to=row_data["assigned_to"],
+                start_date=row_data["start_date"],
+                days_required=row_data["days_required"],
+                end_date=row_data["end_date"],
+                progress=row_data["progress"],
+            )
+            db.add(task)
+            inserted_rows += 1
+
+        db.commit()
 
         total_rows = len(dataframe.index)
         failed_rows = len(row_errors)
@@ -290,7 +353,7 @@ def process_uploaded_excel(db: Session, upload: ExcelUpload) -> dict:
             upload,
             UploadStatus.COMPLETED,
             total_rows=total_rows,
-            inserted_rows=0,
+            inserted_rows=inserted_rows,
             skipped_rows=skipped_rows,
             failed_rows=failed_rows,
         )
@@ -300,6 +363,7 @@ def process_uploaded_excel(db: Session, upload: ExcelUpload) -> dict:
             "status": UploadStatus.COMPLETED.value,
             "total_rows": total_rows,
             "valid_rows": len(validated_rows),
+            "inserted_rows": inserted_rows,
             "skipped_rows": skipped_rows,
             "failed_rows": failed_rows,
             "validated_rows": validated_rows,
@@ -307,5 +371,6 @@ def process_uploaded_excel(db: Session, upload: ExcelUpload) -> dict:
         }
     except Exception as exc:
         logger.exception("Processing failed for upload id=%s", upload.id)
+        db.rollback()
         update_upload_status(db, upload, UploadStatus.FAILED, error_message=str(exc))
         raise
