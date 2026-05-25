@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 
+from app.api.routes import router as upload_router
 from app.config import get_settings
 from app.logging_config import configure_logging, get_logger
 
@@ -18,3 +19,6 @@ def health_check() -> dict:
         "app_name": settings.app_name,
         "environment": settings.app_env,
     }
+
+
+app.include_router(upload_router)
